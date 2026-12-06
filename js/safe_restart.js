@@ -18,6 +18,7 @@ const findSidebarActionButton = restartCore.findSidebarActionButton || ((toolbar
     toolbar.querySelector('button[aria-label="Restart ComfyUI"]')
 ));
 
+
 function selectedPluginIds(plugins) {
     return plugins
         .filter((plugin) => plugin.protected || (plugin.selectable && plugin.selected))
@@ -110,6 +111,65 @@ function queueStatus(queue) {
     return { text: `${running} RUNNING / ${pending} PENDING`, busy: true };
 }
 
+// Collect every node, including those inside subgraphs
+function collectNodes(graph, out = [], seen = new Set()) {
+    if (!graph || seen.has(graph)) return out;
+    seen.add(graph);
+    for (const node of graph._nodes ?? graph.nodes ?? []) {
+        out.push(node);
+        if (node.subgraph) collectNodes(node.subgraph, out, seen);
+    }
+    return out;
+}
+
+function getExtensionInfo(node) {
+    const def = LiteGraph.registered_node_types?.[node.type];
+    const pyModule = def?.nodeData?.python_module ?? "";
+
+    // Core nodes: "nodes", "comfy_extras.nodes_*", "comfy_api_nodes.*"
+    // Custom nodes: "custom_nodes.<PackFolderOrFile>[.submodules]"
+    let pack;
+    if (pyModule.startsWith("custom_nodes.")) {
+        pack = pyModule.split(".")[1].replace(/\.py$/, "");
+    } else if (pyModule) {
+        pack = "(core)";
+    } else {
+        pack = "(missing / unregistered)";
+    }
+
+    return {
+        pack,
+        cnrId: node.properties?.cnr_id, // set by newer frontends / Manager
+        version: node.properties?.ver,
+    };
+}
+
+function getWorkflowExtensions() {
+    const packs = new Map();
+    for (const node of collectNodes(app.graph)) {
+        const { pack, cnrId, version } = getExtensionInfo(node);
+        if (!packs.has(pack)) packs.set(pack, { cnrId, version, nodeTypes: new Set(), count: 0 });
+        const entry = packs.get(pack);
+        entry.nodeTypes.add(node.type);
+        entry.count++;
+        entry.cnrId ??= cnrId;
+        entry.version ??= version;
+    }
+
+    const result = [...packs.entries()]
+        .map(([pack, e]) => ({
+            pack,
+            cnr_id: e.cnrId ?? "",
+            version: e.version ?? "",
+            nodes_used: e.count,
+            node_types: [...e.nodeTypes].join(", "),
+        }))
+        .sort((a, b) => a.pack.localeCompare(b.pack));
+    return result;
+}
+
+
+
 function showPluginSelector(inventory, queue) {
     const plugins = inventory.plugins
         .filter((plugin) => plugin.selectable || plugin.protected)
@@ -132,6 +192,7 @@ function showPluginSelector(inventory, queue) {
             <div class="andreszs-safe-restart-selector-toolbar">
                 <label><i class="pi pi-search" aria-hidden="true"></i><input type="search" placeholder="Filter nodes…" aria-label="Filter nodes"></label>
                 <button type="button" data-selector-toggle-all>Disable all</button>
+                <button type="button" data-selector-workflow title="Only extensions used in this workflow">Workflow only</button>
             </div>
             <div class="andreszs-safe-restart-plugin-list" role="list"></div>
             <div class="andreszs-safe-restart-selector-summary">
@@ -154,6 +215,7 @@ function showPluginSelector(inventory, queue) {
     const profile = selector.querySelector("[data-selector-profile]");
     const queueElement = selector.querySelector("[data-selector-queue]");
     const toggleAll = selector.querySelector("[data-selector-toggle-all]");
+    const toggleWorkflowExtensions = selector.querySelector("[data-selector-workflow]");
     const queueState = queueStatus(queue);
     queueElement.textContent = queueState.text;
     queueElement.classList.toggle("is-busy", queueState.busy);
@@ -248,6 +310,8 @@ function showPluginSelector(inventory, queue) {
         }
     };
 
+
+
     const update = () => {
         for (const item of rows) {
             item.plugin.selected = item.toggle.checked;
@@ -281,6 +345,13 @@ function showPluginSelector(inventory, queue) {
     toggleAll.addEventListener("click", () => {
         const enabled = toggleAll.dataset.action === "enable";
         for (const item of rows) if (item.plugin.selectable) item.toggle.checked = enabled;
+        update();
+    });
+    toggleWorkflowExtensions.addEventListener("click", () => {
+        const extensions = {}; // {"ComfyUI-Restart-Control":true};
+        getWorkflowExtensions().map((ext) => { extensions[ext.pack]=true } );
+
+        for (const item of rows) if (item.plugin.selectable) item.toggle.checked = !!(extensions[item.plugin.id]);
         update();
     });
     search.addEventListener("input", () => {

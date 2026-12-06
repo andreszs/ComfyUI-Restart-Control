@@ -386,6 +386,7 @@ body.disable-animations .andreszs-safe-restart-telemetry > span {
     font: inherit;
     font-size: 0.72rem;
     cursor: pointer;
+    width: fit-content;
 }
 
 .andreszs-safe-restart-selector button:hover,
